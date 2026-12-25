@@ -25,7 +25,8 @@ class Client:
     def __init__(self, api_key: str, session: ClientSession | None = None) -> None:
         """Initialize the client."""
         self.api_key = api_key
-        self.session = session or ClientSession()
+        self._session = session
+        self._close_session = session is None
 
     async def _request(
         self,
@@ -34,9 +35,11 @@ class Client:
         headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Make a request and return the JSON object of the response."""
+        if self._session is None:
+            self._session = ClientSession()
         url = f"{BASE_API_ENDPOINT}{endpoint}"
         try:
-            async with self.session.get(
+            async with self._session.get(
                 url,
                 params=params,
                 headers=headers,
@@ -101,8 +104,12 @@ class Client:
             raise OpenExchangeRatesClientError(f"Invalid response: {err}") from err
 
     async def close(self) -> None:
-        """Close the client."""
-        await self.session.close()
+        """Close the client.
+
+        Close the session only if the client made it.
+        """
+        if self._close_session and self._session is not None:
+            await self._session.close()
 
     async def __aenter__(self) -> Self:
         """Enter the context manager."""

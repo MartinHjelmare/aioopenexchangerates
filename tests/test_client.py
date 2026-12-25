@@ -229,3 +229,53 @@ async def test_invalid_api_key(session: ClientSession, api_key: str) -> None:
 
     assert str(err.value) == "Invalid API key"
     session_get.assert_not_called()
+
+
+async def test_given_session_stays_open(session: ClientSession) -> None:
+    """Test that the client does not close a session that the caller gave."""
+    async with Client(api_key="test-api-key", session=session):
+        pass
+
+    assert not session.closed
+
+
+async def test_own_session_closed_on_exit(
+    mock_response: aiointercept,
+    generate_url: Callable[..., str],
+) -> None:
+    """Test that the client makes one session of its own and closes it on exit."""
+    url = generate_url("currencies.json", show_alternative=0, show_inactive=0)
+    currencies = {"USD": "United States Dollar"}
+    mock_response.get(url, payload=currencies)
+    mock_response.get(url, payload=currencies)
+    session = ClientSession()
+
+    with patch(
+        "aioopenexchangerates.client.ClientSession",
+        return_value=session,
+    ) as session_class:
+        async with Client(api_key="test-api-key") as client:
+            session_class.assert_not_called()
+            assert await client.get_currencies() == currencies
+            assert await client.get_currencies() == currencies
+            session_class.assert_called_once_with()
+            assert not session.closed
+
+    assert session.closed
+    # A second close does nothing.
+    await client.close()
+    assert session.closed
+
+
+async def test_close_without_session() -> None:
+    """Test that close does nothing when no session was made."""
+    client = Client(api_key="test-api-key")
+
+    await client.close()
+
+
+def test_init_outside_event_loop() -> None:
+    """Test that a client without a session can be made outside a running loop."""
+    client = Client(api_key="test-api-key")
+
+    assert client.api_key == "test-api-key"
