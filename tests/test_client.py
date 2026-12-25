@@ -1,9 +1,16 @@
 """Test the client."""
 
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
+import json
 from unittest.mock import patch
 
-from aiohttp import ClientConnectionError, ClientPayloadError, ClientSession
+from aiohttp import (
+    ClientConnectionError,
+    ClientPayloadError,
+    ClientResponse,
+    ClientSession,
+    ServerTimeoutError,
+)
 from aiointercept import aiointercept
 import pytest
 
@@ -13,6 +20,14 @@ from aioopenexchangerates.exceptions import (
     OpenExchangeRatesClientError,
     OpenExchangeRatesRateLimitError,
 )
+
+LATEST = {
+    "disclaimer": "https://openexchangerates.org/terms/",
+    "license": "https://openexchangerates.org/license/",
+    "timestamp": 1449877801,
+    "base": "USD",
+    "rates": {"AED": 3.672538},
+}
 
 
 @pytest.mark.parametrize(
@@ -45,35 +60,157 @@ async def test_response_error(
     assert str(err.value) == message
 
 
-@pytest.mark.parametrize(
-    ("aiohttp_error", "error", "message"),
-    [
-        (
-            ClientConnectionError("Boom"),
-            OpenExchangeRatesClientError,
-            "Unknown error: Boom",
-        ),
-        (
-            ClientPayloadError("Bad payload"),
-            OpenExchangeRatesClientError,
-            "Unknown error: Bad payload",
-        ),
-    ],
-)
-async def test_client_error(
-    session: ClientSession,
-    client: Client,
-    aiohttp_error: Exception,
-    error: type[Exception],
-    message: str,
-) -> None:
-    """Test get_latest."""
+async def test_connection_error(session: ClientSession, client: Client) -> None:
+    """Test a connection error."""
     with (
-        patch.object(session, "get", side_effect=aiohttp_error),
-        pytest.raises(
-            error,
-        ) as err,
+        patch.object(session, "get", side_effect=ClientConnectionError("Boom")),
+        pytest.raises(OpenExchangeRatesClientError) as err,
     ):
         await client.get_latest()
 
-    assert str(err.value) == message
+    assert str(err.value) == "Unknown error: Boom"
+
+
+@pytest.mark.parametrize("timeout_error", [TimeoutError, ServerTimeoutError])
+async def test_timeout_error(
+    session: ClientSession,
+    client: Client,
+    timeout_error: type[Exception],
+) -> None:
+    """Test that a timeout is not converted to a library error."""
+    with (
+        patch.object(session, "get", side_effect=timeout_error),
+        pytest.raises(timeout_error),
+    ):
+        await client.get_latest()
+
+
+async def test_timeout_error_body_read(
+    client: Client,
+    mock_response: aiointercept,
+    generate_url: Callable[..., str],
+) -> None:
+    """Test that a timeout while the body is read is not converted."""
+    mock_response.get(
+        generate_url("latest.json", app_id=client.api_key, base="USD"),
+        body="{}",
+    )
+
+    with (
+        patch.object(ClientResponse, "json", side_effect=ServerTimeoutError),
+        pytest.raises(ServerTimeoutError),
+    ):
+        await client.get_latest()
+
+
+async def test_incomplete_body(
+    client: Client,
+    mock_response: aiointercept,
+    generate_url: Callable[..., str],
+) -> None:
+    """Test a connection that closes in the middle of the body."""
+
+    async def body() -> AsyncGenerator[bytes]:
+        yield b'{"disclaimer":'
+        raise ConnectionResetError
+
+    mock_response.get(
+        generate_url("latest.json", app_id=client.api_key, base="USD"),
+        body=body(),
+        content_type="application/json",
+    )
+
+    with pytest.raises(OpenExchangeRatesClientError, match=r"^Unknown error: ") as err:
+        await client.get_latest()
+
+    assert isinstance(err.value.__cause__, ClientPayloadError)
+
+
+@pytest.mark.parametrize(
+    ("body", "content_type", "message"),
+    [
+        ("not json", "application/json", r"^Invalid response: Expecting value"),
+        (
+            "<html></html>",
+            "text/html",
+            r"^Invalid response: .*unexpected mimetype: text/html",
+        ),
+        (
+            "",
+            "application/json",
+            r"^Invalid response: expected a JSON object, got NoneType$",
+        ),
+        (
+            "[]",
+            "application/json",
+            r"^Invalid response: expected a JSON object, got list$",
+        ),
+    ],
+)
+async def test_invalid_body(
+    client: Client,
+    mock_response: aiointercept,
+    generate_url: Callable[..., str],
+    body: str,
+    content_type: str,
+    message: str,
+) -> None:
+    """Test a successful response with a body that is not a JSON object."""
+    mock_response.get(
+        generate_url("latest.json", app_id=client.api_key, base="USD"),
+        body=body,
+        content_type=content_type,
+    )
+    mock_response.get(
+        generate_url("currencies.json", show_alternative=0, show_inactive=0),
+        body=body,
+        content_type=content_type,
+    )
+
+    with pytest.raises(OpenExchangeRatesClientError, match=message):
+        await client.get_latest()
+
+    with pytest.raises(OpenExchangeRatesClientError, match=message):
+        await client.get_currencies()
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"timestamp": "invalid"}, 'Invalid response: Field "timestamp"'),
+        ({"rates": None}, 'Invalid response: Field "rates"'),
+    ],
+)
+async def test_invalid_latest_field(
+    client: Client,
+    mock_response: aiointercept,
+    generate_url: Callable[..., str],
+    changes: dict[str, object],
+    message: str,
+) -> None:
+    """Test a latest response with a field that has an invalid value."""
+    mock_response.get(
+        generate_url("latest.json", app_id=client.api_key, base="USD"),
+        body=json.dumps(LATEST | changes),
+    )
+
+    with pytest.raises(OpenExchangeRatesClientError, match=message):
+        await client.get_latest()
+
+
+async def test_missing_latest_field(
+    client: Client,
+    mock_response: aiointercept,
+    generate_url: Callable[..., str],
+) -> None:
+    """Test a latest response with a missing field."""
+    mock_response.get(
+        generate_url("latest.json", app_id=client.api_key, base="USD"),
+        body='{"disclaimer": "test", "license": "test"}',
+    )
+
+    with pytest.raises(
+        OpenExchangeRatesClientError,
+        match='Invalid response: Field "timestamp"',
+    ):
+        await client.get_latest()

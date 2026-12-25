@@ -6,7 +6,8 @@ from http import HTTPStatus
 from types import TracebackType
 from typing import Any, Self, cast
 
-from aiohttp import ClientError, ClientResponse, ClientResponseError, ClientSession
+from aiohttp import ClientError, ClientResponseError, ClientSession, ContentTypeError
+from mashumaro.exceptions import InvalidFieldValue, MissingField
 
 from .exceptions import (
     OpenExchangeRatesAuthError,
@@ -26,21 +27,41 @@ class Client:
         self.api_key = api_key
         self.session = session or ClientSession()
 
-    async def request(self, endpoint: str, **kwargs: Any) -> ClientResponse:
-        """Make a request."""
+    async def _request(self, endpoint: str, params: dict[str, Any]) -> dict[str, Any]:
+        """Make a request and return the JSON object of the response."""
         url = f"{BASE_API_ENDPOINT}{endpoint}"
         try:
-            return await self.session.get(url, raise_for_status=True, **kwargs)
+            async with self.session.get(
+                url,
+                params=params,
+                raise_for_status=True,
+            ) as response:
+                data = await response.json()
+        except TimeoutError:
+            # aiohttp ServerTimeoutError is also a ClientError. Let all timeouts
+            # reach the caller unchanged.
+            raise
+        except ContentTypeError as err:
+            raise OpenExchangeRatesClientError(
+                f"Invalid response: {err.message}",
+            ) from err
         except ClientResponseError as err:
-            if err.status == HTTPStatus.UNAUTHORIZED:
-                raise OpenExchangeRatesAuthError(err.message) from err
-            if err.status == HTTPStatus.FORBIDDEN:
+            if err.status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
                 raise OpenExchangeRatesAuthError(err.message) from err
             if err.status == HTTPStatus.TOO_MANY_REQUESTS:
                 raise OpenExchangeRatesRateLimitError(err.message) from err
             raise OpenExchangeRatesClientError(err.message) from err
         except ClientError as err:
             raise OpenExchangeRatesClientError(f"Unknown error: {err}") from err
+        except ValueError as err:
+            # The body is not valid JSON.
+            raise OpenExchangeRatesClientError(f"Invalid response: {err}") from err
+
+        if not isinstance(data, dict):
+            raise OpenExchangeRatesClientError(
+                f"Invalid response: expected a JSON object, got {type(data).__name__}",
+            )
+        return cast("dict[str, Any]", data)
 
     async def get_currencies(
         self,
@@ -52,8 +73,7 @@ class Client:
             "show_alternative": int(show_alternative),
             "show_inactive": int(show_inactive),
         }
-        response = await self.request("currencies.json", params=params)
-        return cast("dict[str, str]", (await response.json()))
+        return cast("dict[str, str]", await self._request("currencies.json", params))
 
     async def get_latest(
         self,
@@ -64,8 +84,11 @@ class Client:
         params = {"app_id": self.api_key, "base": base}
         if symbols:
             params["symbols"] = ",".join(symbols)
-        response = await self.request("latest.json", params=params)
-        return Latest.from_dict(await response.json())
+        data = await self._request("latest.json", params)
+        try:
+            return Latest.from_dict(data)
+        except (MissingField, InvalidFieldValue) as err:
+            raise OpenExchangeRatesClientError(f"Invalid response: {err}") from err
 
     async def close(self) -> None:
         """Close the client."""
