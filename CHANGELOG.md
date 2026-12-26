@@ -2,6 +2,23 @@
 
 <!-- version list -->
 
+## v0.8.0 (2026-12-26)
+
+### Bug Fixes
+
+- Convert response read and parse errors to library errors
+  ([#233](https://github.com/MartinHjelmare/aioopenexchangerates/pull/233),
+  [`a97432a`](https://github.com/MartinHjelmare/aioopenexchangerates/commit/a97432a0dfed40d71e61089c882e2d75a696f171))
+
+- Send the API key in the Authorization header
+  ([#234](https://github.com/MartinHjelmare/aioopenexchangerates/pull/234),
+  [`d2263d9`](https://github.com/MartinHjelmare/aioopenexchangerates/commit/d2263d9916b2b53f0eded1a7a21f29ab6a8822ea))
+
+### Breaking Changes
+
+- The public method Client.request is removed. Use get_latest and get_currencies.
+
+
 ## v0.7.0 (2026-03-06)
 
 ### Build System
