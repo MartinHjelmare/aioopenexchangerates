@@ -61,10 +61,14 @@ class Client:
         symbols: list[str] | None = None,
     ) -> Latest:
         """Get the latest rates for the given base and symbols."""
-        params = {"app_id": self.api_key, "base": base}
+        if not self.api_key.isprintable():
+            # A control character is not allowed in a header value.
+            raise OpenExchangeRatesAuthError("Invalid API key")
+        params = {"base": base}
         if symbols:
             params["symbols"] = ",".join(symbols)
-        response = await self.request("latest.json", params=params)
+        headers = {"Authorization": f"Token {self.api_key}"}
+        response = await self.request("latest.json", params=params, headers=headers)
         return Latest.from_dict(await response.json())
 
     async def close(self) -> None:

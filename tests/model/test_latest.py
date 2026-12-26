@@ -22,11 +22,16 @@ async def test_get_latest(
 ) -> None:
     """Test get_latest."""
     mock_response.get(
-        generate_url("latest.json", app_id=client.api_key, base=base),
+        generate_url("latest.json", base=base),
         body=latest_latest,
     )
 
     result = await client.get_latest(base=base)
+
+    assert len(mock_response.ordered_requests) == 1
+    _, request = mock_response.ordered_requests[0]
+    assert request.headers["Authorization"] == "Token test-api-key"
+    assert "app_id" not in request.query
 
     assert result.disclaimer == "https://openexchangerates.org/terms/"
     assert result.license == "https://openexchangerates.org/license/"
@@ -56,7 +61,6 @@ async def test_get_latest_symbols(
     mock_response.get(
         generate_url(
             "latest.json",
-            app_id=client.api_key,
             base=base,
             symbols=",".join(symbols),
         ),

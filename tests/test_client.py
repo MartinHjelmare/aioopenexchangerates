@@ -35,7 +35,7 @@ async def test_response_error(
 ) -> None:
     """Test get_latest."""
     mock_response.get(
-        generate_url("latest.json", app_id=client.api_key, base="USD"),
+        generate_url("latest.json", base="USD"),
         status=status,
     )
 
@@ -77,3 +77,18 @@ async def test_client_error(
         await client.get_latest()
 
     assert str(err.value) == message
+
+
+@pytest.mark.parametrize("api_key", ["test-api-key\n", "test\r\napi-key", "\x00"])
+async def test_invalid_api_key(session: ClientSession, api_key: str) -> None:
+    """Test get_latest with an API key that can not be sent in a header."""
+    client = Client(api_key=api_key, session=session)
+
+    with (
+        patch.object(session, "get") as session_get,
+        pytest.raises(OpenExchangeRatesAuthError) as err,
+    ):
+        await client.get_latest()
+
+    assert str(err.value) == "Invalid API key"
+    session_get.assert_not_called()
