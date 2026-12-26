@@ -14,10 +14,12 @@ from aiohttp import (
 from aiointercept import aiointercept
 import pytest
 
+import aioopenexchangerates
 from aioopenexchangerates.client import Client
 from aioopenexchangerates.exceptions import (
     OpenExchangeRatesAuthError,
     OpenExchangeRatesClientError,
+    OpenExchangeRatesNotAllowedError,
     OpenExchangeRatesRateLimitError,
 )
 
@@ -45,10 +47,10 @@ async def test_response_error(
     mock_response: aiointercept,
     generate_url: Callable[..., str],
     status: int,
-    error: type[Exception],
+    error: type[OpenExchangeRatesClientError],
     message: str,
 ) -> None:
-    """Test get_latest."""
+    """Test an error response with an empty body."""
     mock_response.get(
         generate_url("latest.json", base="USD"),
         status=status,
@@ -57,7 +59,207 @@ async def test_response_error(
     with pytest.raises(error) as err:
         await client.get_latest()
 
+    assert type(err.value) is error
     assert str(err.value) == message
+    assert err.value.status == status
+    assert err.value.message is None
+    assert err.value.description is None
+
+
+@pytest.mark.parametrize(
+    ("status", "api_message", "error"),
+    [
+        (404, "not_found", OpenExchangeRatesClientError),
+        (401, "missing_app_id", OpenExchangeRatesAuthError),
+        (401, "invalid_app_id", OpenExchangeRatesAuthError),
+        (429, "not_allowed", OpenExchangeRatesNotAllowedError),
+        (403, "not_allowed", OpenExchangeRatesNotAllowedError),
+        (429, "access_restricted", OpenExchangeRatesRateLimitError),
+        (403, "access_restricted", OpenExchangeRatesAuthError),
+        (400, "invalid_base", OpenExchangeRatesClientError),
+        (400, "invalid_app_id", OpenExchangeRatesAuthError),
+        (500, "unknown_message", OpenExchangeRatesClientError),
+        (429, "unknown_message", OpenExchangeRatesRateLimitError),
+    ],
+)
+async def test_api_error(
+    client: Client,
+    mock_response: aiointercept,
+    generate_url: Callable[..., str],
+    status: int,
+    api_message: str,
+    error: type[OpenExchangeRatesClientError],
+) -> None:
+    """Test an error response with an API error body."""
+    description = f"Description of {api_message}."
+    mock_response.get(
+        generate_url("latest.json", base="USD"),
+        status=status,
+        body=json.dumps(
+            {
+                "error": True,
+                "status": status,
+                "message": api_message,
+                "description": description,
+            },
+        ),
+        content_type="application/json",
+    )
+
+    with pytest.raises(error) as err:
+        await client.get_latest()
+
+    assert type(err.value) is error
+    assert str(err.value) == description
+    assert err.value.status == status
+    assert err.value.message == api_message
+    assert err.value.description == description
+
+
+async def test_api_error_currencies(
+    client: Client,
+    mock_response: aiointercept,
+    generate_url: Callable[..., str],
+) -> None:
+    """Test an error response with an API error body for get_currencies."""
+    mock_response.get(
+        generate_url("currencies.json", show_alternative=0, show_inactive=0),
+        status=404,
+        body='{"error": true, "status": 404, "message": "not_found"}',
+        content_type="application/json",
+    )
+
+    with pytest.raises(OpenExchangeRatesClientError) as err:
+        await client.get_currencies()
+
+    assert type(err.value) is OpenExchangeRatesClientError
+    assert str(err.value) == "Not Found"
+    assert err.value.status == 404
+    assert err.value.message == "not_found"
+    assert err.value.description is None
+
+
+@pytest.mark.parametrize(
+    ("body", "content_type"),
+    [
+        ("not json", "application/json"),
+        ("<html></html>", "text/html"),
+        ("[]", "application/json"),
+        ('{"error": {"message": "invalid_app_id"}}', "application/json"),
+        ('{"message": 1, "description": ["text"]}', "application/json"),
+        ('{"message": "", "description": ""}', "application/json"),
+    ],
+)
+async def test_api_error_other_body(
+    client: Client,
+    mock_response: aiointercept,
+    generate_url: Callable[..., str],
+    body: str,
+    content_type: str,
+) -> None:
+    """Test an error response with a body that is not an API error body."""
+    mock_response.get(
+        generate_url("latest.json", base="USD"),
+        status=403,
+        body=body,
+        content_type=content_type,
+    )
+
+    with pytest.raises(OpenExchangeRatesAuthError) as err:
+        await client.get_latest()
+
+    assert str(err.value) == "Forbidden"
+    assert err.value.status == 403
+    assert err.value.message is None
+    assert err.value.description is None
+
+
+async def test_api_error_session_raise_for_status(
+    mock_response: aiointercept,
+    generate_url: Callable[..., str],
+) -> None:
+    """Test an API error with a session that raises for an error status."""
+    mock_response.get(
+        generate_url("latest.json", base="USD"),
+        status=401,
+        body='{"error": true, "status": 401, "message": "invalid_app_id"}',
+        content_type="application/json",
+    )
+
+    async with ClientSession(raise_for_status=True) as session:
+        client = Client(api_key="test-api-key", session=session)
+        with pytest.raises(OpenExchangeRatesAuthError) as err:
+            await client.get_latest()
+
+    assert err.value.status == 401
+    assert err.value.message == "invalid_app_id"
+
+
+async def test_api_error_incomplete_body(
+    client: Client,
+    mock_response: aiointercept,
+    generate_url: Callable[..., str],
+) -> None:
+    """Test an error response with a connection that closes in the body."""
+
+    async def body() -> AsyncGenerator[bytes]:
+        yield b'{"error":'
+        raise ConnectionResetError
+
+    mock_response.get(
+        generate_url("latest.json", base="USD"),
+        status=429,
+        body=body(),
+        content_type="application/json",
+    )
+
+    with pytest.raises(OpenExchangeRatesRateLimitError) as err:
+        await client.get_latest()
+
+    assert str(err.value) == "Too Many Requests"
+    assert err.value.status == 429
+    assert err.value.message is None
+
+
+async def test_api_error_timeout_body_read(
+    client: Client,
+    mock_response: aiointercept,
+    generate_url: Callable[..., str],
+) -> None:
+    """Test that a timeout while the error body is read is not converted."""
+    mock_response.get(
+        generate_url("latest.json", base="USD"),
+        status=401,
+        body="{}",
+    )
+
+    with (
+        patch.object(ClientResponse, "json", side_effect=ServerTimeoutError),
+        pytest.raises(ServerTimeoutError),
+    ):
+        await client.get_latest()
+
+
+def test_client_error_attributes() -> None:
+    """Test that the error attributes are optional."""
+    error = OpenExchangeRatesClientError("text")
+
+    assert str(error) == "text"
+    assert error.status is None
+    assert error.message is None
+    assert error.description is None
+
+
+def test_exports() -> None:
+    """Test that the error classes are exported."""
+    assert (
+        aioopenexchangerates.OpenExchangeRatesRateLimitError
+        is OpenExchangeRatesRateLimitError
+    )
+    assert (
+        aioopenexchangerates.OpenExchangeRatesNotAllowedError
+        is OpenExchangeRatesNotAllowedError
+    )
 
 
 async def test_connection_error(session: ClientSession, client: Client) -> None:

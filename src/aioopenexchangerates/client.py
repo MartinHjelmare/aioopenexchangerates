@@ -6,17 +6,31 @@ from http import HTTPStatus
 from types import TracebackType
 from typing import Any, Self, cast
 
-from aiohttp import ClientError, ClientResponseError, ClientSession, ContentTypeError
+from aiohttp import ClientError, ClientResponse, ClientSession, ContentTypeError
 from mashumaro.exceptions import InvalidFieldValue, MissingField
 
 from .exceptions import (
     OpenExchangeRatesAuthError,
     OpenExchangeRatesClientError,
+    OpenExchangeRatesNotAllowedError,
     OpenExchangeRatesRateLimitError,
 )
 from .model import Latest
 
 BASE_API_ENDPOINT = "https://openexchangerates.org/api/"
+
+# The error class for an API message code. This has priority over the status.
+API_MESSAGE_ERRORS: dict[str, type[OpenExchangeRatesClientError]] = {
+    "invalid_app_id": OpenExchangeRatesAuthError,
+    "missing_app_id": OpenExchangeRatesAuthError,
+    "not_allowed": OpenExchangeRatesNotAllowedError,
+}
+# The error class for an HTTP status, when the message code is not known.
+STATUS_ERRORS: dict[int, type[OpenExchangeRatesClientError]] = {
+    HTTPStatus.UNAUTHORIZED: OpenExchangeRatesAuthError,
+    HTTPStatus.FORBIDDEN: OpenExchangeRatesAuthError,
+    HTTPStatus.TOO_MANY_REQUESTS: OpenExchangeRatesRateLimitError,
+}
 
 
 class Client:
@@ -40,8 +54,10 @@ class Client:
                 url,
                 params=params,
                 headers=headers,
-                raise_for_status=True,
+                raise_for_status=False,
             ) as response:
+                if response.status >= HTTPStatus.BAD_REQUEST:
+                    raise await _api_error(response)
                 data = await response.json()
         except TimeoutError:
             # aiohttp ServerTimeoutError is also a ClientError. Let all timeouts
@@ -51,12 +67,6 @@ class Client:
             raise OpenExchangeRatesClientError(
                 f"Invalid response: {err.message}",
             ) from err
-        except ClientResponseError as err:
-            if err.status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
-                raise OpenExchangeRatesAuthError(err.message) from err
-            if err.status == HTTPStatus.TOO_MANY_REQUESTS:
-                raise OpenExchangeRatesRateLimitError(err.message) from err
-            raise OpenExchangeRatesClientError(err.message) from err
         except ClientError as err:
             raise OpenExchangeRatesClientError(f"Unknown error: {err}") from err
         except ValueError as err:
@@ -116,3 +126,34 @@ class Client:
     ) -> None:
         """Exit the context manager."""
         await self.close()
+
+
+async def _api_error(response: ClientResponse) -> OpenExchangeRatesClientError:
+    """Return the library error for an error response from the API."""
+    try:
+        body = await response.json(content_type=None)
+    except TimeoutError:
+        raise
+    except (ClientError, ValueError):
+        # The body can not be read or is not JSON. Use the HTTP status only.
+        body = None
+    message: str | None = None
+    description: str | None = None
+    if isinstance(body, dict):
+        error_body = cast("dict[str, Any]", body)
+        if isinstance(value := error_body.get("message"), str) and value:
+            message = value
+        if isinstance(value := error_body.get("description"), str) and value:
+            description = value
+
+    status = response.status
+    if message in API_MESSAGE_ERRORS:
+        error_class = API_MESSAGE_ERRORS[message]
+    else:
+        error_class = STATUS_ERRORS.get(status, OpenExchangeRatesClientError)
+    return error_class(
+        description or response.reason or str(status),
+        status=status,
+        message=message,
+        description=description,
+    )
