@@ -2,6 +2,26 @@
 
 <!-- version list -->
 
+## v0.9.0 (2026-12-26)
+
+### Bug Fixes
+
+- Do not close a session that the caller owns
+  ([#237](https://github.com/MartinHjelmare/aioopenexchangerates/pull/237),
+  [`a048ff4`](https://github.com/MartinHjelmare/aioopenexchangerates/commit/a048ff40b94b81e7dc18bd72c99d8d2c20c61a32))
+
+### Features
+
+- Add API error details to errors
+  ([#236](https://github.com/MartinHjelmare/aioopenexchangerates/pull/236),
+  [`65d3b2d`](https://github.com/MartinHjelmare/aioopenexchangerates/commit/65d3b2d6e1c0f3f626662f6a616be7872a8f52dd))
+
+### Breaking Changes
+
+- The public attribute `Client.session` is removed. Give the session to `Client` when you make the
+  client.
+
+
 ## v0.8.0 (2026-12-26)
 
 ### Bug Fixes
