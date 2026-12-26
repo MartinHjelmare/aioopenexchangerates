@@ -30,3 +30,16 @@ if __name__ == "__main__":
 ```
 
 You will need an API key from the [Open Exchange Rates API](https://openexchangerates.org/).
+
+## Errors
+
+All errors of this package are subclasses of `OpenExchangeRatesError`. A timeout is not converted: it reaches the caller as the built-in `TimeoutError`.
+
+When the API sends an error response, the client raises one of these errors. The message code of the API has priority over the HTTP status:
+
+- `OpenExchangeRatesAuthError`: the API key is missing or not valid (message code `missing_app_id` or `invalid_app_id`), or the API refused access with HTTP status 401 or 403 for another reason.
+- `OpenExchangeRatesNotAllowedError`: the plan of the API key does not allow the route or feature, for example a change of the base currency (message code `not_allowed`).
+- `OpenExchangeRatesRateLimitError`: the API key made too many requests (HTTP status 429).
+- `OpenExchangeRatesClientError`: all other errors.
+
+`OpenExchangeRatesClientError` and its subclasses above have the attributes `status` (the HTTP status), `message` (the message code of the API, for example `invalid_app_id`) and `description` (the description of the API). An attribute is `None` when it is not known. The text of the error is the description if the API sends one, else the HTTP reason.
