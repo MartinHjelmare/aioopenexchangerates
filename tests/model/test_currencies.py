@@ -22,4 +22,8 @@ async def test_get_latest_symbols(
 
     result = await client.get_currencies()
 
+    assert len(mock_response.ordered_requests) == 1
+    _, request = mock_response.ordered_requests[0]
+    assert "Authorization" not in request.headers
+
     assert result == json.loads(currencies)

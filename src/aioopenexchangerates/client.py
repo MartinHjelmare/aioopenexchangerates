@@ -27,13 +27,19 @@ class Client:
         self.api_key = api_key
         self.session = session or ClientSession()
 
-    async def _request(self, endpoint: str, params: dict[str, Any]) -> dict[str, Any]:
+    async def _request(
+        self,
+        endpoint: str,
+        params: dict[str, Any],
+        headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         """Make a request and return the JSON object of the response."""
         url = f"{BASE_API_ENDPOINT}{endpoint}"
         try:
             async with self.session.get(
                 url,
                 params=params,
+                headers=headers,
                 raise_for_status=True,
             ) as response:
                 data = await response.json()
@@ -81,10 +87,14 @@ class Client:
         symbols: list[str] | None = None,
     ) -> Latest:
         """Get the latest rates for the given base and symbols."""
-        params = {"app_id": self.api_key, "base": base}
+        if not self.api_key.isprintable():
+            # A control character is not allowed in a header value.
+            raise OpenExchangeRatesAuthError("Invalid API key")
+        params = {"base": base}
         if symbols:
             params["symbols"] = ",".join(symbols)
-        data = await self._request("latest.json", params)
+        headers = {"Authorization": f"Token {self.api_key}"}
+        data = await self._request("latest.json", params, headers)
         try:
             return Latest.from_dict(data)
         except (MissingField, InvalidFieldValue) as err:

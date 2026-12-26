@@ -50,7 +50,7 @@ async def test_response_error(
 ) -> None:
     """Test get_latest."""
     mock_response.get(
-        generate_url("latest.json", app_id=client.api_key, base="USD"),
+        generate_url("latest.json", base="USD"),
         status=status,
     )
 
@@ -92,7 +92,7 @@ async def test_timeout_error_body_read(
 ) -> None:
     """Test that a timeout while the body is read is not converted."""
     mock_response.get(
-        generate_url("latest.json", app_id=client.api_key, base="USD"),
+        generate_url("latest.json", base="USD"),
         body="{}",
     )
 
@@ -115,7 +115,7 @@ async def test_incomplete_body(
         raise ConnectionResetError
 
     mock_response.get(
-        generate_url("latest.json", app_id=client.api_key, base="USD"),
+        generate_url("latest.json", base="USD"),
         body=body(),
         content_type="application/json",
     )
@@ -157,7 +157,7 @@ async def test_invalid_body(
 ) -> None:
     """Test a successful response with a body that is not a JSON object."""
     mock_response.get(
-        generate_url("latest.json", app_id=client.api_key, base="USD"),
+        generate_url("latest.json", base="USD"),
         body=body,
         content_type=content_type,
     )
@@ -190,7 +190,7 @@ async def test_invalid_latest_field(
 ) -> None:
     """Test a latest response with a field that has an invalid value."""
     mock_response.get(
-        generate_url("latest.json", app_id=client.api_key, base="USD"),
+        generate_url("latest.json", base="USD"),
         body=json.dumps(LATEST | changes),
     )
 
@@ -205,7 +205,7 @@ async def test_missing_latest_field(
 ) -> None:
     """Test a latest response with a missing field."""
     mock_response.get(
-        generate_url("latest.json", app_id=client.api_key, base="USD"),
+        generate_url("latest.json", base="USD"),
         body='{"disclaimer": "test", "license": "test"}',
     )
 
@@ -214,3 +214,18 @@ async def test_missing_latest_field(
         match='Invalid response: Field "timestamp"',
     ):
         await client.get_latest()
+
+
+@pytest.mark.parametrize("api_key", ["test-api-key\n", "test\r\napi-key", "\x00"])
+async def test_invalid_api_key(session: ClientSession, api_key: str) -> None:
+    """Test get_latest with an API key that can not be sent in a header."""
+    client = Client(api_key=api_key, session=session)
+
+    with (
+        patch.object(session, "get") as session_get,
+        pytest.raises(OpenExchangeRatesAuthError) as err,
+    ):
+        await client.get_latest()
+
+    assert str(err.value) == "Invalid API key"
+    session_get.assert_not_called()
